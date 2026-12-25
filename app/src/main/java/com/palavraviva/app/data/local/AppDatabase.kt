@@ -8,8 +8,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
- * Banco local do app ("palavra_viva.db", versão 2) com entidades de texto
- * bíblico, planos, progresso, destaque, marcadores, notas e estudo offline/IA.
+ * Banco local do app ("palavra_viva.db", versão 3): texto bíblico, planos,
+ * progresso, destaques, marcadores, notas e biblioteca pessoal. O conteúdo de
+ * estudo embutido fica em outro banco (data/study/StudyDatabase).
  */
 @Database(
     entities = [
@@ -23,11 +24,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Highlight::class,
         Bookmark::class,
         Note::class,
-        StudyCache::class,
-        StudyChatMessage::class,
-        GlossaryTerm::class,
+        StudyText::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,9 +38,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun highlightDao(): HighlightDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun noteDao(): NoteDao
-    abstract fun studyCacheDao(): StudyCacheDao
-    abstract fun studyChatDao(): StudyChatDao
-    abstract fun glossaryDao(): GlossaryDao
+    abstract fun studyTextDao(): StudyTextDao
 
     companion object {
         @Volatile
@@ -96,6 +93,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Cria a biblioteca pessoal. As tabelas do antigo estudo com IA
+         * (StudyCache, StudyChatMessage, GlossaryTerm) ficam no arquivo sem
+         * uso, para não apagar dados do usuário numa atualização.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `StudyText` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT,
+                        `source` TEXT,
+                        `body` TEXT NOT NULL,
+                        `bookId` TEXT,
+                        `chapter` INTEGER,
+                        `verseStart` INTEGER,
+                        `verseEnd` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `editedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_StudyText_bookId_chapter` ON `StudyText` (`bookId`, `chapter`)",
+                )
+            }
+        }
+
         /** Instância única do banco para o contexto da aplicação. */
         fun build(context: Context): AppDatabase =
             instance ?: synchronized(this) {
@@ -103,7 +131,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "palavra_viva.db",
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
     }
 }

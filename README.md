@@ -1,6 +1,14 @@
 # 📖 Palavra Viva
 
-App Android de **Bíblia + planos de leitura, 100% offline**.
+**Bíblia de estudo para Android, 100% offline e sem IA.** O app nem pede permissão de internet: comentários, referências, dicionário e textos pessoais ficam no aparelho. O botão "Pesquisar na internet" só abre o navegador.
+
+## O que tem
+
+- **Leitura:** seletor de livro e capítulo (aceita "jo 3:16"), destaques, marcadores, notas e tamanho de fonte
+- **Estudo do versículo e do capítulo:** comentários, perguntas para refletir e referências cruzadas com o texto
+- **Dicionário bíblico:** conceitos, nomes, lugares e costumes, reconhecidos também dentro de cada versículo
+- **Biblioteca pessoal:** seus comentários, citações de outros autores e textos importantes, ligados ou não a uma passagem
+- **Planos de leitura, progresso, lembrete diário e widget**
 
 ## Design
 
@@ -24,19 +32,21 @@ Os layouts de referência estão em [`design/biblia-app-layouts.html`](design/bi
 
 ```
 app/src/main/java/com/palavraviva/app/
-├── MainActivity.kt
-├── PalavraVivaApp.kt            (Application)
+├── data/
+│   ├── bible/          importação do texto bíblico e dos planos
+│   ├── local/          banco do usuário (Room): notas, destaques, biblioteca, progresso
+│   ├── study/          banco de estudo embutido (somente leitura), dicionário e referências
+│   ├── prefs/          preferências (DataStore)
+│   └── repositories/
 └── ui/
-    ├── AppNav.kt                (NavHost + bottom bar)
-    ├── theme/                   (cores, tema, tipografia)
-    └── screens/
-        ├── HomeScreen.kt        (01 · Início)
-        ├── ReaderScreen.kt      (02 · Leitura)
-        ├── PlansScreen.kt       (03 · Planos)
-        ├── PlanDetailScreen.kt  (04 · Dia do plano)
-        ├── ProgressScreen.kt    (05 · Progresso)
-        └── SettingsScreen.kt    (06 · Aparência)
+    ├── common/         componentes compartilhados
+    ├── reader/         leitor e painéis de estudo
+    └── screens/        início, estudo, planos, progresso e ajustes
 ```
+
+## Conteúdo de estudo
+
+`app/src/main/assets/study/study.db` é gerado por `tools/study/build_study_db.py` a partir de obras com licença aberta e conferido por `tools/study/check_study_db.py`. Autores, licenças e alterações feitas estão em [`LICENSES.md`](app/src/main/assets/study/LICENSES.md). Ao mudar o conteúdo, aumente `StudyDatabase.CONTENT_VERSION` e o `user_version` do arquivo: a cópia nova substitui a antiga sem tocar nos dados do usuário.
 
 ## Roadmap
 

@@ -1,75 +1,145 @@
 package com.palavraviva.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.palavraviva.app.data.local.Verse
+import com.palavraviva.app.data.prefs.ReadingPosition
+import com.palavraviva.app.data.prefs.ReadingPrefs
+import com.palavraviva.app.data.study.BibleReference
 import com.palavraviva.app.ui.Routes
-import com.palavraviva.app.ui.reader.ChapterStudySheet
-import com.palavraviva.app.ui.reader.ReaderBottomBar
-import com.palavraviva.app.ui.reader.ReaderViewModel
-import com.palavraviva.app.ui.reader.VerseActionsSheet
-import com.palavraviva.app.ui.reader.VerseRow
-import com.palavraviva.app.ui.reader.VerseStudySheet
-import com.palavraviva.app.ui.reader.highlightColorOf
+import com.palavraviva.app.ui.reader.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-/**
- * Tela de leitura (Tópico 6): capítulo real do banco, destaque, marcadores,
- * notas e progresso. `book` pode ser um bookId ("gn") ou um nome ("João"),
- * conforme as rotas existentes.
- */
 @Composable
-fun ReaderScreen(book: String, chapter: Int, nav: NavController) {
+fun ReaderScreen(
+    book: String,
+    chapter: Int,
+    nav: NavController,
+    initialVerse: Int? = null,
+    isTab: Boolean = false,
+) {
     val vm: ReaderViewModel = viewModel(factory = ReaderViewModel.factory(book, chapter))
     val state by vm.uiState.collectAsState()
-    val verseStudyState by vm.verseStudyState.collectAsState()
-    val chapterGuideState by vm.chapterGuideState.collectAsState()
-    val hasApiKey by vm.hasApiKey.collectAsState()
-    var sheetVerse by remember { mutableStateOf<Verse?>(null) }
-    val scroll = rememberScrollState()
+    val books by vm.books.collectAsState()
+    val verseStudy by vm.verseStudyState.collectAsState()
+    val chapterStudy by vm.chapterStudyState.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fontSize by remember(context) { ReadingPrefs.fontSize(context) }.collectAsState(ReadingPrefs.DEFAULT_FONT_SIZE)
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val current = state.book
+    val title = "${current?.name ?: book} ${state.chapter}"
+    var pendingVerse by rememberSaveable { mutableStateOf(initialVerse) }
+    var pendingChapter by rememberSaveable { mutableStateOf<String?>(null) }
+    val chapterKey = "${current?.bookId}:${state.chapter}"
 
-    // Volta ao topo quando o capítulo muda.
-    LaunchedEffect(state.book?.bookId, state.chapter) { scroll.scrollTo(0) }
+    val list = key(chapterKey) { rememberLazyListState() }
+    var flashing by remember(chapterKey) { mutableStateOf<Int?>(null) }
+
+    // Reabre o painel (e o texto em edição) se o sistema encerrar o app em segundo plano.
+    var studyKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var studyRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(state.versesLoaded, verseStudy.verse) {
+        val open = verseStudy.verse
+        when {
+            open != null -> {
+                studyKey = "${open.bookId}:${open.chapter}:${open.verse}"
+                studyRestored = true
+            }
+            studyRestored -> studyKey = null
+            state.versesLoaded -> {
+                studyRestored = true
+                state.verses.find { "${it.bookId}:${it.chapter}:${it.verse}" == studyKey }?.let(vm::openVerseStudy)
+            }
+        }
+    }
+
+    if (isTab) LaunchedEffect(Unit) { vm.syncTo(book, chapter) }
+
+    fun open(target: BibleReference) {
+        picking = false
+        if (!isTab && target.book != current) {
+            vm.closeVerseStudy()
+            nav.navigate(Routes.reader(target.book.bookId, target.chapter, target.verse))
+        } else {
+            pendingVerse = target.verse ?: 0
+            pendingChapter = "${target.book.bookId}:${target.chapter}"
+            vm.goTo(target.book, target.chapter)
+        }
+    }
+
+    LaunchedEffect(chapterKey, state.exactMatch) {
+        if (current != null && state.exactMatch) {
+            ReadingPrefs.setPosition(context, ReadingPosition(current.bookId, state.chapter))
+        }
+    }
+
+    LaunchedEffect(chapterKey, state.exactMatch, state.versesLoaded, pendingVerse, pendingChapter) {
+        val verse = pendingVerse ?: return@LaunchedEffect
+        if (!state.exactMatch || !state.versesLoaded || state.verses.isEmpty()) return@LaunchedEffect
+        if (pendingChapter != null && pendingChapter != chapterKey) return@LaunchedEffect
+        val index = state.verses.indexOfFirst { it.verse == verse }
+        list.scrollToItem(index.coerceAtLeast(0))
+        pendingVerse = null
+        pendingChapter = null
+        flashing = if (index >= 0) verse else null
+    }
+
+    LaunchedEffect(flashing) {
+        if (flashing != null) {
+            delay(1500)
+            flashing = null
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        // Barra superior — título com nome real do livro
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { nav.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
-            }
-            Text(
-                "${state.book?.name ?: book} ${state.chapter}",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-            if (state.isReady && state.verses.isNotEmpty()) {
-                IconButton(onClick = { vm.openChapterGuide() }) {
-                    Icon(Icons.Filled.AutoAwesome, "Guia do capítulo")
+            if (!isTab) {
+                IconButton(onClick = { nav.popBackStack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
                 }
+            }
+            Row(
+                Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
+                    .clickable(enabled = books.isNotEmpty(), onClickLabel = "Escolher livro e capítulo") { picking = true }
+                    .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = vm::openChapterStudy, enabled = state.verses.isNotEmpty()) {
+                Icon(Icons.AutoMirrored.Outlined.MenuBook, "Estudo do capítulo")
             }
             IconButton(onClick = { nav.navigate(Routes.SETTINGS) }) {
                 Icon(Icons.Default.Settings, "Ajustes de leitura")
@@ -77,127 +147,72 @@ fun ReaderScreen(book: String, chapter: Int, nav: NavController) {
         }
 
         when {
-            // Aguardando a primeira resposta do banco
-            state.resolving -> Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+            !state.resolving && current == null -> BibleNotAvailableNotice(Modifier.weight(1f), vm::retry)
+            current == null || !state.versesLoaded -> Box(
+                Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center,
             ) { CircularProgressIndicator() }
-
-            // Banco vazio (importação da Bíblia pendente) — fallback elegante
-            !state.isReady -> BibleNotAvailableNotice(
-                modifier = Modifier.weight(1f),
-                onRetry = vm::retry,
-            )
-
             else -> {
-                // Passagem
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .verticalScroll(scroll)
-                        .padding(horizontal = 22.dp, vertical = 4.dp),
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = list,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    when {
-                        !state.versesLoaded -> Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 40.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { CircularProgressIndicator() }
-
-                        state.verses.isEmpty() -> EmptyChapterNotice()
-
-                        else -> state.verses.forEach { v ->
-                            VerseRow(
-                                number = v.verse,
-                                text = v.text,
-                                highlightColor = highlightColorOf(state.highlightFor(v.verse)),
-                                isBookmarked = state.isBookmarked(v.verse),
-                                hasNote = state.noteFor(v.verse) != null,
-                                onClick = { sheetVerse = v },
-                                onLongClick = { sheetVerse = v },
-                            )
-                            Spacer(Modifier.height(6.dp))
-                        }
+                    if (state.verses.isEmpty()) item { EmptyChapterNotice() }
+                    items(state.verses, key = { it.verse }) { verse ->
+                        VerseRow(
+                            number = verse.verse,
+                            text = verse.text,
+                            highlightColor = highlightColorOf(state.highlightFor(verse.verse)),
+                            isBookmarked = state.isBookmarked(verse.verse),
+                            hasNote = state.noteFor(verse.verse) != null,
+                            hasLibraryText = state.hasLibraryText(verse.verse),
+                            fontSize = fontSize,
+                            flashing = verse.verse == flashing,
+                            onClick = { vm.openVerseStudy(verse) },
+                        )
                     }
-                    Spacer(Modifier.height(16.dp))
                 }
-
-                // Navegação de capítulo + leitura concluída
+                val index = books.indexOf(current)
+                val previous = books.getOrNull(index - 1)
+                val next = if (index >= 0) books.getOrNull(index + 1) else null
                 ReaderBottomBar(
-                    chapter = state.chapter,
-                    chapterCount = state.chapterCount,
+                    hasPrevious = state.chapter > 1 || previous != null,
+                    hasNext = state.chapter < state.chapterCount || next != null,
                     isRead = state.isChapterRead,
-                    onPrevious = vm::previousChapter,
-                    onNext = vm::nextChapter,
+                    onPrevious = {
+                        if (state.chapter > 1) open(BibleReference(current, state.chapter - 1))
+                        else if (previous != null) scope.launch {
+                            open(BibleReference(previous, vm.chapterCountOf(previous.bookId)))
+                        }
+                    },
+                    onNext = {
+                        if (state.chapter < state.chapterCount) open(BibleReference(current, state.chapter + 1))
+                        else if (next != null) open(BibleReference(next, 1))
+                    },
                     onMarkRead = vm::markChapterAsRead,
                 )
             }
         }
     }
 
-    // Ações do versículo selecionado (destaque, marcador, nota, estudo)
-    sheetVerse?.let { target ->
-        VerseActionsSheet(
-            verse = target,
-            highlight = state.highlightFor(target.verse),
-            bookmark = state.bookmarks.firstOrNull { it.verse == target.verse },
-            note = state.noteFor(target.verse),
-            hasCachedStudy = state.hasCachedStudy(target.verse),
-            onOpenStudy = {
-                sheetVerse = null
-                vm.openVerseStudy(target)
-            },
-            onToggleHighlight = { argb -> vm.toggleHighlight(target.verse, argb) },
-            onToggleBookmark = { vm.toggleBookmark(target.verse) },
-            onSaveBookmarkLabel = { vm.saveBookmarkLabel(target.verse, it) },
-            onSaveNote = { vm.saveNote(target.verse, it) },
-            onDeleteNote = { vm.deleteNote(target.verse) },
-            onDismiss = { sheetVerse = null },
-        )
+    if (picking && current != null) {
+        PassagePicker(books, current, state.chapter, vm::chapterCountOf, vm::hasVerse, ::open) { picking = false }
     }
-
-    // Estudo contextual do versículo (glossário offline + IA + chat)
-    if (verseStudyState.verse != null) {
-        VerseStudySheet(
-            bookName = state.book?.name ?: book,
-            chapter = state.chapter,
-            state = verseStudyState,
-            hasApiKey = hasApiKey,
-            onRefresh = { verseStudyState.verse?.let { vm.openVerseStudy(it, forceRefresh = true) } },
-            onSaveToNote = vm::saveVerseStudyToNote,
-            onOpenReference = { refBookId, refChapter ->
-                vm.closeVerseStudy()
-                nav.navigate(Routes.reader(refBookId, refChapter))
-            },
-            onSendChat = vm::sendVerseChat,
-            onClearChat = vm::clearVerseChat,
-            onOpenSettings = {
-                vm.closeVerseStudy()
-                nav.navigate(Routes.SETTINGS)
-            },
-            onDismiss = vm::closeVerseStudy,
-        )
+    val studied = verseStudy.verse
+    if (current != null && studied != null) {
+        // A chave impede que um rascunho restaurado caia em outro versículo.
+        key(studied.bookId, studied.chapter, studied.verse) {
+            VerseStudySheet(vm, state, verseStudy, current.name, fontSize) { target ->
+                books.find { it.bookId == target.bookId }?.let {
+                    open(BibleReference(it, target.chapter, target.verseStart))
+                }
+            }
+        }
     }
-
-    // Guia de contexto do capítulo inteiro + chat
-    if (chapterGuideState.visible) {
-        ChapterStudySheet(
-            bookName = state.book?.name ?: book,
-            chapter = state.chapter,
-            state = chapterGuideState,
-            hasApiKey = hasApiKey,
-            onRefresh = { vm.openChapterGuide(forceRefresh = true) },
-            onSendChat = vm::sendChapterChat,
-            onClearChat = vm::clearChapterChat,
-            onOpenSettings = {
-                vm.closeChapterGuide()
-                nav.navigate(Routes.SETTINGS)
-            },
-            onDismiss = vm::closeChapterGuide,
-        )
+    if (chapterStudy.visible) {
+        ChapterStudySheet(title, chapterStudy, vm::closeChapterStudy)
     }
 }
 
@@ -212,7 +227,7 @@ private fun BibleNotAvailableNotice(modifier: Modifier = Modifier, onRetry: () -
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            Icons.Outlined.MenuBook,
+            Icons.AutoMirrored.Outlined.MenuBook,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(48.dp),

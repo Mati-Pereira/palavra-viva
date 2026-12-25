@@ -4,7 +4,12 @@ import com.palavraviva.app.data.local.AppDatabase
 import com.palavraviva.app.data.local.Book
 import com.palavraviva.app.data.local.Verse
 import com.palavraviva.app.data.local.VerseSearchResult
+import com.palavraviva.app.data.study.TextNormalizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 /** Acesso de leitura ao texto bíblico. */
@@ -26,10 +31,32 @@ class BibleRepository(private val database: AppDatabase) {
 
     suspend fun chapterCount(bookId: String): Int = verseDao.chapterCount(bookId)
 
+    private class SearchIndex(val verses: List<VerseSearchResult>, val normalized: List<String>)
+
+    private val searchLock = Mutex()
+    private var searchIndex: SearchIndex? = null
+
+    /**
+     * Busca sem diferenciar acentos, maiúsculas nem pontuação ("tiago servo"
+     * encontra "Tiago, servo"). A frase exata vem antes das palavras soltas.
+     */
     suspend fun searchVerses(query: String, limit: Int = 80): List<VerseSearchResult> {
-        val trimmed = query.trim()
-        if (trimmed.length < 2) return emptyList()
-        return verseDao.search("%$trimmed%", limit)
+        val words = TextNormalizer.tokens(query)
+        val phrase = words.joinToString(" ")
+        if (phrase.length < 2) return emptyList()
+        return withContext(Dispatchers.Default) {
+            val index = searchLock.withLock {
+                // Refaz se a importação inicial ainda estava em andamento.
+                searchIndex?.takeIf { it.verses.size == verseDao.canonicalCount() }
+                    ?: verseDao.allForSearch()
+                        .let { all -> SearchIndex(all, all.map { TextNormalizer.tokens(it.text).joinToString(" ") }) }
+                        .also { searchIndex = it }
+            }
+            val (exact, others) = index.normalized.indices
+                .filter { i -> words.all { it in index.normalized[i] } }
+                .partition { i -> phrase in index.normalized[i] }
+            (exact + others).take(limit).map { index.verses[it] }
+        }
     }
 
     /**
