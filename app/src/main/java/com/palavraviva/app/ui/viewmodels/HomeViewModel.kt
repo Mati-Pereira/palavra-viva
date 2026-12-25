@@ -3,6 +3,7 @@ package com.palavraviva.app.ui.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.palavraviva.app.data.local.ChapterRead
+import com.palavraviva.app.data.prefs.ReadingPosition
 import com.palavraviva.app.data.repositories.BibleRepository
 import com.palavraviva.app.data.repositories.PlanRepository
 import com.palavraviva.app.data.repositories.ProgressRepository
@@ -14,12 +15,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalTime
 
-data class VerseOfDayUi(val text: String, val reference: String)
+data class VerseOfDayUi(
+    val bookId: String,
+    val chapter: Int,
+    val verse: Int,
+    val text: String,
+    val reference: String,
+)
 
 data class ContinueReadingUi(
     val bookId: String,
@@ -50,20 +57,39 @@ class HomeViewModel(
     private val bible: BibleRepository,
     private val plans: PlanRepository,
     private val progress: ProgressRepository,
+    readingPosition: Flow<ReadingPosition?>,
 ) : ViewModel() {
 
     private val fallbackVerse = VerseOfDayUi(
+        bookId = "sl",
+        chapter = 119,
+        verse = 105,
         text = "Lâmpada para os meus pés é a tua palavra, e luz para o meu caminho.",
         reference = "Salmos 119:105",
     )
+
+    private val booksCountFlow: Flow<Int> = bible.books()
+        .map { it.size }
+        .distinctUntilChanged()
 
     /** Streak atual (dias consecutivos terminando hoje ou ontem). */
     private val streakFlow: Flow<Int> =
         progress.streakDays().map { days -> computeStreak(days.map { it.day }.toSet()) }
 
-    /** Último capítulo lido → "continuar leitura", com progresso dentro do livro. */
-    private val continueFlow: Flow<ContinueReadingUi?> =
-        progress.readChapters().map { reads -> latestRead(reads) }
+    /**
+     * "Continuar leitura": prefere o último capítulo aberto ([ReadingPrefs.position])
+     * sobre o último capítulo marcado como lido.
+     */
+    private val continueFlow: Flow<ContinueReadingUi?> = combine(
+        readingPosition,
+        progress.readChapters(),
+        booksCountFlow,
+    ) { position, reads, _ ->
+        when {
+            position != null -> continueUi(position.bookId, position.chapter)
+            else -> latestRead(reads)
+        }
+    }
 
     /** Plano em andamento (mais recente com dias concluídos) ou o 1º plano como sugestão. */
     private val planCardFlow: Flow<HomePlanCardUi?> =
@@ -110,14 +136,15 @@ class HomeViewModel(
      * que entra (no máx. 66 vezes, apenas na primeira importação), de modo que
      * o valor final é idêntico ao do widget, atualizado ao fim da semente.
      */
-    private val verseFlow: Flow<VerseOfDayUi> = bible.books()
-        .map { it.size }
-        .distinctUntilChanged()
+    private val verseFlow: Flow<VerseOfDayUi> = booksCountFlow
         .mapLatest { count ->
             if (count == 0) return@mapLatest fallbackVerse
             val verse = bible.verseOfTheDay() ?: return@mapLatest fallbackVerse
             val bookName = bible.book(verse.bookId)?.name ?: verse.bookId
             VerseOfDayUi(
+                bookId = verse.bookId,
+                chapter = verse.chapter,
+                verse = verse.verse,
                 text = verse.text,
                 reference = "$bookName ${verse.chapter}:${verse.verse}",
             )
@@ -144,13 +171,17 @@ class HomeViewModel(
 
     private suspend fun latestRead(reads: List<ChapterRead>): ContinueReadingUi? {
         val last = reads.maxByOrNull { it.readAt } ?: return null
-        val book = bible.book(last.bookId)
-        val total = bible.chapterCount(last.bookId).coerceAtLeast(1)
+        return continueUi(last.bookId, last.chapter)
+    }
+
+    private suspend fun continueUi(bookId: String, chapter: Int): ContinueReadingUi {
+        val book = bible.book(bookId)
+        val total = bible.chapterCount(bookId).coerceAtLeast(1)
         return ContinueReadingUi(
-            bookId = last.bookId,
-            bookName = book?.name ?: last.bookId,
-            chapter = last.chapter,
-            progress = (last.chapter.toFloat() / total).coerceIn(0.02f, 1f),
+            bookId = bookId,
+            bookName = book?.name ?: bookId,
+            chapter = chapter,
+            progress = (chapter.toFloat() / total).coerceIn(0.02f, 1f),
         )
     }
 

@@ -5,6 +5,9 @@ import com.palavraviva.app.data.local.Bookmark
 import com.palavraviva.app.data.local.Highlight
 import com.palavraviva.app.data.local.Note
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Destaques, marcadores e notas do leitor. */
 class HighlightRepository(private val database: AppDatabase) {
@@ -46,11 +49,20 @@ class HighlightRepository(private val database: AppDatabase) {
 
     fun allNotes(): Flow<List<Note>> = noteDao.allNotes()
 
-    /**
-     * Salva (insere quando `id == 0`, atualiza quando já tem id).
-     * @return o id da linha persistida.
-     */
-    suspend fun saveNote(note: Note): Long = noteDao.insert(note)
+    private val noteLock = Mutex()
 
-    suspend fun deleteNote(id: Long) = noteDao.delete(id)
+    /**
+     * Grava a única nota do versículo; texto em branco a exclui. A nota atual é
+     * lida do banco, em fila, para gravações seguidas não criarem duplicatas.
+     */
+    suspend fun saveNote(bookId: String, chapter: Int, verse: Int, text: String) = noteLock.withLock {
+        val existing = noteDao.notesFor(bookId, chapter).first().firstOrNull { it.verse == verse }
+        val trimmed = text.trim()
+        when {
+            trimmed.isNotEmpty() -> {
+                noteDao.insert(Note(existing?.id ?: 0L, bookId, chapter, verse, trimmed, System.currentTimeMillis()))
+            }
+            existing != null -> noteDao.delete(existing.id)
+        }
+    }
 }

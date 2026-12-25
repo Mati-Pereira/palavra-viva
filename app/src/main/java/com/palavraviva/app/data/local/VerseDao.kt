@@ -39,12 +39,18 @@ interface VerseDao {
     suspend fun verseAtPosition(position: Int): Verse?
 
     @Query(
+        "SELECT * FROM Verse WHERE bookId = :bookId AND chapter = :chapter " +
+            "AND verse BETWEEN :start AND :end ORDER BY verse",
+    )
+    suspend fun range(bookId: String, chapter: Int, start: Int, end: Int): List<Verse>
+
+    /** Texto completo em ordem canônica (base do índice de busca em memória). */
+    @Query(
         "SELECT Verse.bookId, Book.name AS bookName, Verse.chapter, Verse.verse, Verse.text " +
             "FROM Verse JOIN Book ON Book.bookId = Verse.bookId " +
-            "WHERE Verse.text LIKE :pattern " +
-            "ORDER BY Book.bookOrder, Verse.chapter, Verse.verse LIMIT :limit",
+            "ORDER BY Book.bookOrder, Verse.chapter, Verse.verse",
     )
-    suspend fun search(pattern: String, limit: Int = 80): List<VerseSearchResult>
+    suspend fun allForSearch(): List<VerseSearchResult>
 }
 
 /** Resultado leve da busca offline de versículos. */

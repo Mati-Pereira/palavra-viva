@@ -1,5 +1,11 @@
 package com.palavraviva.app.ui.screens
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,38 +14,69 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
 import com.palavraviva.app.PalavraVivaApp
-import com.palavraviva.app.data.prefs.AiPrefs
-import com.palavraviva.app.data.prefs.AiProvider
 import com.palavraviva.app.data.prefs.AppearanceMode
 import com.palavraviva.app.data.prefs.AppearancePrefs
+import com.palavraviva.app.data.prefs.ReadingPrefs
 import com.palavraviva.app.data.prefs.ReminderPrefs
+import com.palavraviva.app.data.study.StudySource
 import com.palavraviva.app.notification.NotificationScheduler
+import com.palavraviva.app.ui.common.readableGold
 import com.palavraviva.app.ui.theme.Gold
-import com.palavraviva.app.ui.theme.Green
 import com.palavraviva.app.ui.theme.NightInk
 import com.palavraviva.app.ui.theme.Paper
 import com.palavraviva.app.ui.theme.Sepia
@@ -47,27 +84,37 @@ import com.palavraviva.app.ui.theme.SepiaInk
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(nav: NavController) {
     val context = LocalContext.current
+    var showLicenses by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
+    val gold = readableGold()
 
-    // Aparência global: carregada do DataStore e aplicada ao tema do app.
-    var appearance by remember { mutableStateOf(AppearanceMode.AUTO) }
-    var fontSize by remember { mutableStateOf(17f) }
-    var versesPerLine by remember { mutableStateOf(true) }
+    val appearanceFlow = remember(context) { AppearancePrefs.mode(context) }
+    val appearance by appearanceFlow.collectAsState(initial = AppearanceMode.AUTO)
 
-    LaunchedEffect(context) {
-        AppearancePrefs.mode(context).collect { appearance = it }
+    // Tamanho da fonte: prévia ao vivo durante o arraste e gravação real ao soltar.
+    val fontSizeFlow = remember(context) { ReadingPrefs.fontSize(context) }
+    val savedFontSize by fontSizeFlow.collectAsState(initial = ReadingPrefs.DEFAULT_FONT_SIZE)
+    var fontSize by remember { mutableFloatStateOf(ReadingPrefs.DEFAULT_FONT_SIZE) }
+    var draggingFont by remember { mutableStateOf(false) }
+    LaunchedEffect(savedFontSize) {
+        if (!draggingFont) fontSize = savedFontSize
     }
 
-    // Lembrete diário (WorkManager), persistido no DataStore.
     val reminderFlow = remember(context) { ReminderPrefs.enabled(context) }
     val reminderEnabled by reminderFlow.collectAsState(initial = true)
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
+
+    val sources by produceState<List<StudySource>>(emptyList()) {
+        value = runCatching { PalavraVivaApp.studyRepository.sources() }.getOrDefault(emptyList())
+    }
 
     fun setReminder(enabled: Boolean) {
         // NonCancellable: a escrita sobrevive se o usuário sair da tela no
@@ -89,58 +136,60 @@ fun SettingsScreen(nav: NavController) {
     }
 
     fun selectAppearance(mode: AppearanceMode) {
-        appearance = mode
-        scope.launch { AppearancePrefs.setMode(context, mode) }
+        scope.launch {
+            withContext(NonCancellable) { AppearancePrefs.setMode(context, mode) }
+        }
     }
 
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { nav.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
             }
-            Text("Aparência & leitura", style = MaterialTheme.typography.titleMedium)
+            Text("Ajustes", style = MaterialTheme.typography.titleLarge)
         }
 
-        // Aparência (Automático / Claro / Sépia / Escuro)
+        // Aparência (Automático / Claro / Sépia / Escuro) em grade 2x2 para caber bem em 360dp e fonte grande
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
             Column(Modifier.padding(16.dp)) {
-                Text("APARÊNCIA", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "APARÊNCIA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AppearanceMode.entries.forEach { mode ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f),
+                val rows = remember { AppearanceMode.entries.chunked(2) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEach { rowModes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Surface(
-                                onClick = { selectAppearance(mode) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = if (appearance == mode)
-                                    BorderStroke(2.dp, Gold)
-                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            ) {
-                                AppearancePreview(mode)
+                            rowModes.forEach { mode ->
+                                AppearanceOptionTile(
+                                    mode = mode,
+                                    selected = appearance == mode,
+                                    accentColor = gold,
+                                    onClick = { selectAppearance(mode) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            FilterChip(
-                                selected = appearance == mode,
-                                onClick = { selectAppearance(mode) },
-                                label = { Text(mode.label, fontSize = 11.sp) },
-                            )
                         }
                     }
                 }
@@ -153,100 +202,308 @@ fun SettingsScreen(nav: NavController) {
             }
         }
 
-        // Tamanho da fonte
+        // Tamanho da fonte (persistido em ReadingPrefs)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
             Column(Modifier.padding(16.dp)) {
-                Text("TAMANHO DA FONTE", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "TAMANHO DA FONTE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "${fontSize.roundToInt()} pt",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = gold,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("A", fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text("A", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Slider(
                         value = fontSize,
-                        onValueChange = { fontSize = it },
-                        valueRange = 14f..24f,
+                        onValueChange = {
+                            draggingFont = true
+                            fontSize = it
+                        },
+                        onValueChangeFinished = {
+                            draggingFont = false
+                            val finalSize = fontSize
+                            scope.launch {
+                                withContext(NonCancellable) {
+                                    ReadingPrefs.setFontSize(context, finalSize)
+                                }
+                            }
+                        },
+                        valueRange = ReadingPrefs.FONT_RANGE,
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 10.dp),
-                        colors = SliderDefaults.colors(thumbColor = Gold, activeTrackColor = Gold),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Gold,
+                            activeTrackColor = Gold,
+                        ),
                     )
-                    Text("A", fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold)
+                    Text("A", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
                 }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "Prévia: Porque Deus amou o mundo…",
-                    fontSize = fontSize.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "Porque Deus amou o mundo de tal maneira…",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = fontSize.sp,
+                        lineHeight = (fontSize * 1.55f).sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
 
-        // Opções
+        // Lembrete diário
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
             Column(Modifier.padding(16.dp)) {
-                SettingRow("Versículos em linhas", "Um versículo por linha", versesPerLine) { versesPerLine = it }
-                Spacer(Modifier.height(12.dp))
-                SettingRow("Lembrete diário", "Notificação às 9h com sua sequência", reminderEnabled) {
-                    setReminder(it)
-                }
+                SettingRow(
+                    title = "Lembrete diário",
+                    subtitle = "Notificação às 9h com sua sequência",
+                    checked = reminderEnabled,
+                    onChange = ::setReminder,
+                )
             }
         }
 
-        // Versão da Bíblia + atribuição obrigatória da licença (CC BY 3.0)
-        val uriHandler = LocalUriHandler.current
-        AiStudySettingsCard(uriHandler = uriHandler)
-
+        // Fontes e licenças (Bíblia Livre + obras de estudo embutidas + aviso offline)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Versão da Bíblia", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Bíblia Livre",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    "FONTES E LICENÇAS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            "Este aplicativo funciona sem internet: a Bíblia, os comentários, as referências e o dicionário ficam salvos no aparelho.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                SourceAttributionBlock(
+                    title = "Bíblia Livre (BLIVRE)",
+                    subtitle = "Texto bíblico · Copyright © Diego Santos, Mario Sérgio e Marco Teles, " +
+                        "fevereiro de 2018 · sites.google.com/site/biblialivre · Creative Commons Atribuição 3.0 Brasil",
+                    url = "https://creativecommons.org/licenses/by/3.0/br/",
+                    urlDisplay = "creativecommons.org/licenses/by/3.0/br",
+                    onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                )
+
+                sources.forEach { source ->
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(vertical = 10.dp),
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Texto bíblico: Bíblia Livre (BLIVRE), licença CC BY 3.0",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "creativecommons.org/licenses/by/3.0/br",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable {
-                            runCatching { uriHandler.openUri("https://creativecommons.org/licenses/by/3.0/br/") }
-                        },
+                    val meta = listOfNotNull(
+                        source.author.takeIf { it.isNotBlank() },
+                        source.license.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    SourceAttributionBlock(
+                        title = source.title,
+                        subtitle = meta,
+                        url = source.url.takeIf { it.isNotBlank() },
+                        urlDisplay = source.url
+                            .removePrefix("https://")
+                            .removePrefix("http://")
+                            .removeSuffix("/"),
+                        onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
                     )
                 }
+                TextButton(onClick = { showLicenses = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Ver licenças e alterações feitas")
+                }
+            }
+        }
+        if (showLicenses) LicensesDialog { showLicenses = false }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+/** Detalhe das obras embutidas, exigido pelas licenças Creative Commons. */
+@Composable
+private fun LicensesDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val paragraphs by produceState(emptyList<String>()) {
+        value = withContext(Dispatchers.IO) {
+            context.assets.open("study/LICENSES.md").bufferedReader().use { it.readText() }
+                .split(Regex("\\n\\s*\\n|\\n(?=- )"))
+                .filter { it.isNotBlank() && !it.trimStart().startsWith("|") }
+                .map { block ->
+                    block.replace(Regex("(?m)^\\s*[#>]+\\s*"), "")
+                        .replace(Regex("\\*\\*|`|[<>]"), "")
+                        .replace(Regex("\\s+"), " ")
+                        .replace(Regex("^- "), "• ")
+                }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
+        title = { Text("Licenças e alterações") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(paragraphs) { Text(it.trim(), style = MaterialTheme.typography.bodyMedium) }
+            }
+        },
+    )
+}
+
+@Composable
+private fun AppearanceOptionTile(
+    mode: AppearanceMode,
+    selected: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) Gold else MaterialTheme.colorScheme.outline,
+        ),
+    ) {
+        Column(Modifier.padding(8.dp)) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
+                AppearancePreview(mode)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = "Selecionado",
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
                 Text(
-                    "BLIVRE",
-                    color = Gold,
-                    fontSize = 12.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    text = mode.label,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun SourceAttributionBlock(
+    title: String,
+    subtitle: String,
+    url: String?,
+    urlDisplay: String,
+    onOpenUrl: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!url.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { onOpenUrl(url) }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = urlDisplay.ifBlank { url },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Abrir site de $title",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 
@@ -257,7 +514,7 @@ private val fractions = listOf(0.7f, 0.55f, 0.6f)
 /** Miniatura do tema: "linhas de texto" sobre a cor de fundo. */
 @Composable
 private fun AppearancePreview(mode: AppearanceMode) {
-    Column(Modifier.fillMaxWidth().height(56.dp)) {
+    Column(Modifier.fillMaxWidth().height(52.dp)) {
         when (mode) {
             AppearanceMode.AUTO -> {
                 // Metade clara + metade escura: segue o sistema.
@@ -279,13 +536,13 @@ private fun PreviewBody(bg: Color, fg: Color) {
             .fillMaxHeight()
             .background(bg)
             .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         fractions.forEachIndexed { i, f ->
             Box(
                 Modifier
                     .fillMaxWidth(f)
-                    .height(6.dp)
+                    .height(5.dp)
                     .background(fg.copy(alpha = if (i == 0) 1f else 0.3f), RoundedCornerShape(4.dp)),
             )
         }
@@ -299,225 +556,38 @@ private fun PreviewHalf(bg: Color, fg: Color) {
             .fillMaxWidth()
             .fillMaxHeight(0.5f)
             .background(bg)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
             Modifier
                 .fillMaxWidth(0.7f)
-                .height(5.dp)
+                .height(4.dp)
                 .background(fg, RoundedCornerShape(3.dp)),
         )
         Box(
             Modifier
                 .fillMaxWidth(0.5f)
-                .height(5.dp)
+                .height(4.dp)
                 .background(fg.copy(alpha = 0.3f), RoundedCornerShape(3.dp)),
         )
     }
 }
 
 @Composable
-private fun AiStudySettingsCard(uriHandler: androidx.compose.ui.platform.UriHandler) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    val savedProvider by remember(context) { AiPrefs.provider(context) }
-        .collectAsState(initial = AiProvider.GEMINI)
-    val savedApiKey by remember(context, savedProvider) { AiPrefs.apiKey(context, savedProvider) }
-        .collectAsState(initial = "")
-    val savedModel by remember(context, savedProvider) { AiPrefs.model(context, savedProvider) }
-        .collectAsState(initial = savedProvider.defaultModel)
-    val availableModels by remember(context, savedProvider) { AiPrefs.availableModels(context, savedProvider) }
-        .collectAsState(initial = savedProvider.fallbackModels)
-
-    var apiKeyInput by remember(savedProvider, savedApiKey) { mutableStateOf(savedApiKey) }
-    var showKey by remember { mutableStateOf(false) }
-    var testing by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var statusIsError by remember { mutableStateOf(false) }
-
-    Card(
+private fun SettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(18.dp),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text("ASSISTENTE DE ESTUDO (IA)", style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Explicações histórico-culturais, termos da época e chat sobre passagens. " +
-                    "Tudo que for gerado fica salvo offline no dispositivo.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-
-            Text("PROVEDOR DE IA", style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AiProvider.entries.forEach { provider ->
-                    FilterChip(
-                        selected = savedProvider == provider,
-                        onClick = {
-                            statusMessage = null
-                            scope.launch { AiPrefs.setProvider(context, provider) }
-                        },
-                        label = { Text(provider.label) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = {
-                    apiKeyInput = it
-                    statusMessage = null
-                },
-                label = { Text("Chave da API (${savedProvider.label})") },
-                placeholder = { Text(savedProvider.keyHint) },
-                singleLine = true,
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    Row {
-                        if (apiKeyInput.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    apiKeyInput = ""
-                                    statusMessage = null
-                                    scope.launch { AiPrefs.setApiKey(context, savedProvider, "") }
-                                },
-                            ) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Limpar chave")
-                            }
-                        }
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (showKey) "Ocultar chave" else "Mostrar chave",
-                            )
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            AiPrefs.setApiKey(context, savedProvider, apiKeyInput)
-                            statusIsError = false
-                            statusMessage = if (apiKeyInput.isBlank()) {
-                                "Chave removida."
-                            } else {
-                                "Chave salva localmente."
-                            }
-                        }
-                    },
-                    enabled = !testing && apiKeyInput.trim() != savedApiKey.trim(),
-                ) {
-                    Text("Salvar")
-                }
-
-                Button(
-                    onClick = {
-                        val candidate = apiKeyInput.trim()
-                        if (candidate.isEmpty()) {
-                            statusIsError = true
-                            statusMessage = "Informe uma chave da API (${savedProvider.label}) primeiro."
-                            return@Button
-                        }
-                        testing = true
-                        statusMessage = null
-                        scope.launch {
-                            val res = PalavraVivaApp.studyRepository.testAndFetchModels(savedProvider, candidate)
-                            testing = false
-                            res.onSuccess { models ->
-                                statusIsError = false
-                                statusMessage = "${savedProvider.label} OK · ${models.size} modelos disponíveis."
-                            }.onFailure { err ->
-                                statusIsError = true
-                                statusMessage = err.message ?: "Não foi possível validar a chave."
-                            }
-                        }
-                    },
-                    enabled = !testing,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (testing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (testing) "Testando..." else "Testar conexão")
-                }
-            }
-
-            statusMessage?.let { msg ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    msg,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (statusIsError) MaterialTheme.colorScheme.error else Green,
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
-            Text("MODELO (${savedProvider.label.uppercase()})", style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.height(6.dp))
-            val modelChoices = remember(availableModels, savedModel) {
-                if (savedModel in availableModels) availableModels else listOf(savedModel) + availableModels
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                modelChoices.forEach { modelId ->
-                    FilterChip(
-                        selected = savedModel == modelId,
-                        onClick = { scope.launch { AiPrefs.setModel(context, savedProvider, modelId) } },
-                        label = { Text(modelId, fontSize = 12.sp) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                savedProvider.keyUrlLabel,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable {
-                    runCatching { uriHandler.openUri(savedProvider.keyUrl) }
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
                 subtitle,
